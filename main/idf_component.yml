@@ -2,4 +2,6 @@ dependencies:
   idf: ">=5.5.1"
   badgeteam/badge-bsp: "^0.9.9"
   nicolaielectronics/tanmatsu-wifi: "^1.1.2"
+  nicolaielectronics/tanmatsu-lora: "^0.3.0"
   robotman2412/pax-gfx: "^2.1.0"
+  nicolaielectronics/tanmatsu-settings: "^1.0.0"

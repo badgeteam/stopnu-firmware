@@ -7,6 +7,8 @@ endif()
 idf_component_register(
 	SRCS
 		"main.c"
+		"device_settings.c"
+		"lora_settings_handler.c"
 	PRIV_REQUIRES
 		esp_lcd
 		fatfs

@@ -6,10 +6,13 @@
 #include "bsp/power.h"
 #include "custom_certificates.h"
 #include "driver/gpio.h"
+#include "driver/spi_common.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_types.h"
 #include "esp_log.h"
 #include "hal/lcd_types.h"
+#include "lora.h"
+#include "lora_settings_handler.h"
 #include "nvs_flash.h"
 #include "pax_fonts.h"
 #include "pax_gfx.h"
@@ -40,6 +43,8 @@ static bsp_display_endianness_t   display_data_endian  = 0;
 static pax_buf_t                  fb                   = {0};
 static QueueHandle_t              input_event_queue    = NULL;
 
+lora_handle_t lora_handle = {0};
+
 #if defined(CONFIG_BSP_TARGET_KAMI)
 // Temporary addition for supporting epaper devices (irrelevant for Tanmatsu)
 static pax_col_t palette[] = {0xffffffff, 0xff000000, 0xffff0000};  // white, black, red
@@ -60,6 +65,27 @@ static void display_message(const char* message) {
     } else {
         ESP_LOGI(TAG, "Message: %s", message);
     }
+}
+
+#define LORA_CS    8
+#define LORA_SCK   9
+#define LORA_MOSI  10
+#define LORA_MISO  11
+#define LORA_RESET 12
+#define LORA_BUSY  13
+#define LORA_DIO1  14
+#define LORA_BUS   SPI2_HOST
+
+static esp_err_t spi_initialize(void) {
+    spi_bus_config_t buscfg = {
+        .miso_io_num   = LORA_MISO,
+        .mosi_io_num   = LORA_MOSI,
+        .sclk_io_num   = LORA_SCK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+    };
+
+    return spi_bus_initialize(LORA_BUS, &buscfg, SPI_DMA_CH_AUTO);
 }
 
 void app_main(void) {
@@ -229,6 +255,38 @@ void app_main(void) {
         display_message("WiFi radio unavailable");
     }
 
+#ifdef CONFIG_BSP_TARGET_TANMATSU
+    res = lora_init_remote(&lora_handle, 32);
+    if (res != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize LoRa radio");
+        display_message("LoRa init failed");
+        return;
+    }
+#else
+    res = spi_initialize();
+    if (res != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize the SPI bus");
+        display_message("SPI init failed");
+        return;
+    }
+
+    res = lora_init_local(&lora_handle, 32, LORA_BUS, LORA_CS, LORA_RESET, LORA_DIO1, LORA_BUSY);
+    if (res != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize LoRa radio");
+        display_message("LoRa init failed");
+        return;
+    }
+#endif
+
+    lora_apply_settings();
+
+    res = lora_set_mode(&lora_handle, LORA_PROTOCOL_MODE_RX);
+    if (res == ESP_OK) {
+        ESP_LOGI(TAG, "LoRa set to RX mode");
+    } else {
+        ESP_LOGE(TAG, "Failed to set LoRa mode: %s", esp_err_to_name(res));
+    }
+
     vTaskDelay(pdMS_TO_TICKS(500));
 
     // Main section of the app
@@ -242,7 +300,7 @@ void app_main(void) {
 
     while (1) {
         bsp_input_event_t event;
-        if (xQueueReceive(input_event_queue, &event, portMAX_DELAY) == pdTRUE) {
+        if (xQueueReceive(input_event_queue, &event, pdMS_TO_TICKS(1000)) == pdTRUE) {
             switch (event.type) {
                 case INPUT_EVENT_TYPE_KEYBOARD: {
                     if (event.args_keyboard.ascii != '\b' ||
@@ -341,6 +399,20 @@ void app_main(void) {
                 }
                 default:
                     break;
+            }
+        } else {
+            lora_protocol_mode_t mode = {0};
+            res                       = lora_get_mode(&lora_handle, &mode);
+            if (res != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to read LoRa mode");
+            } else {
+                ESP_LOGI(TAG, "LoRa mode: %s",
+                         mode == LORA_PROTOCOL_MODE_STANDBY_RC     ? "Standby (RC)"
+                         : mode == LORA_PROTOCOL_MODE_STANDBY_XOSC ? "Standby (XOSC)"
+                         : mode == LORA_PROTOCOL_MODE_FS           ? "FS"
+                         : mode == LORA_PROTOCOL_MODE_TX           ? "TX"
+                         : mode == LORA_PROTOCOL_MODE_RX           ? "RX"
+                                                                   : "Unknown");
             }
         }
     }
